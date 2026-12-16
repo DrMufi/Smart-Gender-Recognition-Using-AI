@@ -1,19 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { predictViaApi } from "../lib/api";
 import { loadModel, predictGender, type Prediction } from "../lib/predict";
 
 type Status = "booting" | "ready" | "analyzing" | "error";
+type Engine = "device" | "server";
 
 export default function ClassifierApp() {
   const inputRef = useRef<HTMLInputElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const fileRef = useRef<File | null>(null);
+  const [engine, setEngine] = useState<Engine>("device");
   const [status, setStatus] = useState<Status>("booting");
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [result, setResult] = useState<Prediction | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [sourceTag, setSourceTag] = useState<"on-device" | "api" | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,7 +32,7 @@ export default function ClassifierApp() {
           setError(
             e instanceof Error
               ? e.message
-              : "Model failed to load. Ensure /public/model is generated."
+              : "On-device model failed to load. You can still use Server API mode."
           );
         }
       }
@@ -38,43 +43,53 @@ export default function ClassifierApp() {
   }, []);
 
   const runPredict = useCallback(async () => {
+    const file = fileRef.current;
     const img = imgRef.current;
-    if (!img || !img.naturalWidth) return;
+    if (!file && (!img || !img.naturalWidth)) return;
+
     setStatus("analyzing");
     setResult(null);
     setError(null);
+
     try {
-      const prediction = await predictGender(img);
-      setResult(prediction);
+      if (engine === "server") {
+        if (!file) throw new Error("No file available for API prediction.");
+        const prediction = await predictViaApi(file);
+        setResult(prediction);
+        setSourceTag("api");
+      } else {
+        if (!img || !img.naturalWidth) throw new Error("Image not ready.");
+        const prediction = await predictGender(img);
+        setResult(prediction);
+        setSourceTag("on-device");
+      }
       setStatus("ready");
     } catch (e) {
       setStatus("error");
       setError(e instanceof Error ? e.message : "Prediction failed");
     }
-  }, []);
+  }, [engine]);
 
-  const handleFile = useCallback(
-    (file: File | null) => {
-      if (!file) return;
-      if (!file.type.startsWith("image/")) {
-        setError("Please choose an image file (JPG, PNG, WebP).");
-        return;
-      }
-      if (preview) URL.revokeObjectURL(preview);
-      const url = URL.createObjectURL(file);
-      setPreview(url);
-      setFileName(file.name);
-      setResult(null);
-      setError(null);
-    },
-    [preview]
-  );
+  const handleFile = useCallback((file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError("Please choose an image file (JPG, PNG, WebP).");
+      return;
+    }
+    if (preview) URL.revokeObjectURL(preview);
+    fileRef.current = file;
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    setFileName(file.name);
+    setResult(null);
+    setError(null);
+    setSourceTag(null);
+  }, [preview]);
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files?.[0] ?? null;
-    void handleFile(file);
+    void handleFile(e.dataTransfer.files?.[0] ?? null);
   };
 
   const malePct = result ? Math.round(result.maleScore * 100) : 0;
@@ -82,26 +97,52 @@ export default function ClassifierApp() {
 
   return (
     <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 pb-16 pt-8 sm:px-8 lg:px-10">
-      <header className="animate-rise flex items-center justify-between gap-4">
+      <header className="animate-rise flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-[var(--paper)] sm:text-4xl">
             Gender Vision <span className="text-[var(--accent)]">AI</span>
           </p>
         </div>
-        <div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-[var(--mist)] sm:flex">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              status === "booting"
-                ? "bg-[var(--warn)]"
-                : status === "error"
-                  ? "bg-red-400"
-                  : "bg-[var(--accent)]"
-            }`}
-          />
-          {status === "booting" && "Loading ONNX model"}
-          {status === "ready" && "Ready · private on-device"}
-          {status === "analyzing" && "Analyzing face"}
-          {status === "error" && "Needs attention"}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-full border border-white/10 bg-white/5 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setEngine("device")}
+              className={`rounded-full px-3 py-1.5 transition ${
+                engine === "device"
+                  ? "bg-[var(--accent)] font-semibold text-[var(--ink)]"
+                  : "text-[var(--mist)]"
+              }`}
+            >
+              On-device
+            </button>
+            <button
+              type="button"
+              onClick={() => setEngine("server")}
+              className={`rounded-full px-3 py-1.5 transition ${
+                engine === "server"
+                  ? "bg-[var(--accent)] font-semibold text-[var(--ink)]"
+                  : "text-[var(--mist)]"
+              }`}
+            >
+              Server API
+            </button>
+          </div>
+          <div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-[var(--mist)] sm:flex">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                status === "booting"
+                  ? "bg-[var(--warn)]"
+                  : status === "error"
+                    ? "bg-red-400"
+                    : "bg-[var(--accent)]"
+              }`}
+            />
+            {status === "booting" && "Loading runtime"}
+            {status === "ready" && (engine === "device" ? "Ready · WASM ONNX" : "Ready · FastAPI")}
+            {status === "analyzing" && "Analyzing face"}
+            {status === "error" && "Needs attention"}
+          </div>
         </div>
       </header>
 
@@ -111,8 +152,9 @@ export default function ClassifierApp() {
             See the signal in a face.
           </h1>
           <p className="mt-4 max-w-md text-base leading-relaxed text-[var(--mist)] sm:text-lg">
-            Drop a portrait. MobileNetV2 classifies male or female privately in
-            your browser — nothing leaves this device.
+            {engine === "device"
+              ? "Classify privately in your browser with ONNX Runtime — nothing leaves this device."
+              : "Classify via the FastAPI service on Vercel — same MobileNetV2 weights, server-side ONNX."}
           </p>
 
           <div
@@ -144,7 +186,7 @@ export default function ClassifierApp() {
               </div>
               <button
                 type="button"
-                disabled={status === "booting"}
+                disabled={status === "booting" && engine === "device"}
                 onClick={() => inputRef.current?.click()}
                 className="rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-semibold text-[var(--ink)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -163,9 +205,9 @@ export default function ClassifierApp() {
           )}
 
           <ul className="mt-8 grid gap-3 text-sm text-[var(--mist)] sm:grid-cols-3">
-            <li className="border-l border-[var(--accent)]/40 pl-3">Transfer learning · MobileNetV2</li>
-            <li className="border-l border-[var(--male)]/40 pl-3">Runs fully client-side</li>
-            <li className="border-l border-[var(--female)]/40 pl-3">Deployed on Vercel</li>
+            <li className="border-l border-[var(--accent)]/40 pl-3">MobileNetV2 transfer learning</li>
+            <li className="border-l border-[var(--male)]/40 pl-3">Next.js + FastAPI services</li>
+            <li className="border-l border-[var(--female)]/40 pl-3">Bound on one Vercel project</li>
           </ul>
         </section>
 
@@ -200,7 +242,9 @@ export default function ClassifierApp() {
 
             <div className="border-t border-white/10 p-5 sm:p-6">
               {status === "analyzing" && (
-                <p className="text-sm text-[var(--accent)]">Reading facial features…</p>
+                <p className="text-sm text-[var(--accent)]">
+                  {engine === "server" ? "Calling FastAPI /api/v1/predict…" : "Reading facial features…"}
+                </p>
               )}
 
               {result && status !== "analyzing" && (
@@ -208,7 +252,7 @@ export default function ClassifierApp() {
                   <div className="flex items-end justify-between gap-3">
                     <div>
                       <p className="text-xs uppercase tracking-[0.18em] text-[var(--mist)]">
-                        Prediction
+                        Prediction{sourceTag ? ` · ${sourceTag}` : ""}
                       </p>
                       <p
                         className="mt-1 font-[family-name:var(--font-display)] text-3xl font-semibold"
@@ -247,7 +291,7 @@ export default function ClassifierApp() {
 
       <footer className="mt-12 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-6 text-xs text-[var(--mist)]">
         <span>Waqar Shireen · MobileNetV2 transfer learning</span>
-        <span>Inference stays in your browser</span>
+        <span>web ↔ api via Vercel Services</span>
       </footer>
     </div>
   );

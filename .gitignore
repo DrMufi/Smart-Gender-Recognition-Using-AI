@@ -12,4 +12,4 @@ exports/
 web/node_modules/
 web/.next/
 web/out/
-# Keep web/public/model/*.onnx and head.json tracked for Vercel
+# Keep web/public/model/*.onnx, api/model/*.onnx tracked for Vercel
